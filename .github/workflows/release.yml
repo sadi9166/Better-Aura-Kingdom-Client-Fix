@@ -1,0 +1,95 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    name: Windows x86 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build 32-bit version.dll
+        shell: cmd
+        run: call build.bat
+
+      - name: Verify architecture and exports
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat" >nul
+          dumpbin /headers version.dll | findstr /i "14C machine"
+          if errorlevel 1 exit /b 1
+          dumpbin /exports version.dll | findstr /i "17 number of"
+          if errorlevel 1 exit /b 1
+
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item version.dll dist/version.dll -Force
+          Copy-Item ak-fix.ini dist/ak-fix.ini -Force
+          $dllHash = (Get-FileHash dist/version.dll -Algorithm SHA256).Hash
+          $iniHash = (Get-FileHash dist/ak-fix.ini -Algorithm SHA256).Hash
+          @(
+            "$dllHash  version.dll"
+            "$iniHash  ak-fix.ini"
+          ) | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: better-aura-kingdom-client-fix-win32
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Generate build provenance attestation
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/version.dll
+
+      - name: Publish assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          $assets = @(
+            "dist/version.dll",
+            "dist/ak-fix.ini",
+            "dist/SHA256SUMS.txt"
+          )
+          $sums = (Get-Content "dist/SHA256SUMS.txt" -Raw).Trim()
+          $fence = '```'
+          $body = @(
+            '### Checksums (`SHA256SUMS.txt`)'
+            "${fence}text"
+            $sums
+            $fence
+            ''
+            'Verify in PowerShell:'
+            "${fence}powershell"
+            'certutil -hashfile version.dll SHA256'
+            'certutil -hashfile ak-fix.ini SHA256'
+            $fence
+          ) -join "`n"
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            gh release create $env:TAG @assets --draft --title "$env:TAG" --notes $body --generate-notes
+          }
