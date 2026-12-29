@@ -23,7 +23,7 @@ if errorlevel 1 (
 )
 
 pushd "%~dp0"
-cl /nologo /O2 /W4 /MT /LD version.c /link /DEF:version.def /OUT:version.dll kernel32.lib user32.lib
+cl /nologo /O2 /W4 /GS /Brepro /MT /LD version.c /link /DEF:version.def /OUT:version.dll /Brepro /SAFESEH /DYNAMICBASE /NXCOMPAT kernel32.lib user32.lib
 set "ERR=%ERRORLEVEL%"
 
 if "%ERR%"=="0" (

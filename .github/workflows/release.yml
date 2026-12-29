@@ -24,15 +24,18 @@ jobs:
         shell: cmd
         run: call build.bat
 
-      - name: Verify architecture and exports
+      - name: Verify architecture, exports, hardening, and static CRT
         shell: cmd
         run: |
           for /f "usebackq delims=" %%I in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%I"
           call "%VSINSTALL%\VC\Auxiliary\Build\vcvars32.bat" >nul
-          dumpbin /headers version.dll | findstr /i "14C machine"
-          if errorlevel 1 exit /b 1
-          dumpbin /exports version.dll | findstr /i "17 number of"
-          if errorlevel 1 exit /b 1
+          dumpbin /headers version.dll | findstr /c:"14C machine (x86)" || exit /b 1
+          dumpbin /exports version.dll | findstr /r /c:"^ *17 number of functions" || exit /b 1
+          dumpbin /exports version.dll | findstr /r /c:"^ *17 number of names" || exit /b 1
+          dumpbin /headers version.dll | findstr /c:"Dynamic base" || exit /b 1
+          dumpbin /headers version.dll | findstr /c:"NX compatible" || exit /b 1
+          dumpbin /imports version.dll | findstr /i "vcruntime msvcp ucrtbase api-ms-win-crt" && exit /b 1
+          echo All verification checks passed.
 
       - name: Package release artifacts
         shell: pwsh
@@ -40,12 +43,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item version.dll dist/version.dll -Force
           Copy-Item ak-fix.ini dist/ak-fix.ini -Force
-          $dllHash = (Get-FileHash dist/version.dll -Algorithm SHA256).Hash
-          $iniHash = (Get-FileHash dist/ak-fix.ini -Algorithm SHA256).Hash
-          @(
-            "$dllHash  version.dll"
-            "$iniHash  ak-fix.ini"
-          ) | Set-Content -Path dist/SHA256SUMS.txt -Encoding ascii
+          $dllHash = (Get-FileHash dist/version.dll -Algorithm SHA256).Hash.ToLower()
+          $iniHash = (Get-FileHash dist/ak-fix.ini -Algorithm SHA256).Hash.ToLower()
+          $sums = "$dllHash  version.dll`n$iniHash  ak-fix.ini`n"
+          [IO.File]::WriteAllText((Join-Path $PWD "dist/SHA256SUMS.txt"), $sums, [Text.UTF8Encoding]::new($false))
           Get-Content dist/SHA256SUMS.txt
 
       - name: Upload build artifacts
@@ -56,10 +57,12 @@ jobs:
           if-no-files-found: error
 
       - name: Generate build provenance attestation
-        continue-on-error: true
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/version.dll
+          subject-path: |
+            dist/version.dll
+            dist/ak-fix.ini
+            dist/SHA256SUMS.txt
 
       - name: Publish assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
@@ -83,13 +86,15 @@ jobs:
             ''
             'Verify in PowerShell:'
             "${fence}powershell"
-            'certutil -hashfile version.dll SHA256'
-            'certutil -hashfile ak-fix.ini SHA256'
+            'Get-FileHash version.dll -Algorithm SHA256'
+            'Get-FileHash ak-fix.ini -Algorithm SHA256'
+            'gh attestation verify version.dll --repo sadi9166/Better-Aura-Kingdom-Client-Fix'
             $fence
           ) -join "`n"
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $env:TAG @assets --clobber
+            gh release edit $env:TAG --notes $body
           } else {
             gh release create $env:TAG @assets --draft --title "$env:TAG" --notes $body --generate-notes
           }
