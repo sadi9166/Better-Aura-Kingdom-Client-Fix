@@ -34,8 +34,10 @@ jobs:
           dumpbin /exports version.dll | findstr /r /c:"^ *17 number of names" || exit /b 1
           dumpbin /headers version.dll | findstr /c:"Dynamic base" || exit /b 1
           dumpbin /headers version.dll | findstr /c:"NX compatible" || exit /b 1
-          dumpbin /imports version.dll | findstr /i "vcruntime msvcp ucrtbase api-ms-win-crt" && exit /b 1
+          dumpbin /imports version.dll | findstr /i "vcruntime msvcp ucrtbase api-ms-win-crt"
+          if not errorlevel 1 exit /b 1
           echo All verification checks passed.
+          exit /b 0
 
       - name: Package release artifacts
         shell: pwsh
